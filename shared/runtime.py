@@ -1,4 +1,3 @@
-"""Uruchomienie modułu "na produkcji": baza, temat w Kafce, producent i wątek konsumenta."""
 from __future__ import annotations
 
 import logging

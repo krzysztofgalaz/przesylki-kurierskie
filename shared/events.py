@@ -1,10 +1,3 @@
-"""Kontrakt zdarzeń - jedyny "interfejs" między modułami.
-
-Każda zmiana stanu przesyłki to osobne zdarzenie z unikalnym ``event_id``.
-Zdarzenia trafiają do jednego tematu Kafki, a kluczem wiadomości jest numer
-przesyłki, więc wszystkie zdarzenia jednej przesyłki lądują w tej samej
-partycji i zachowują kolejność.
-"""
 from __future__ import annotations
 
 from datetime import UTC, datetime
@@ -46,7 +39,6 @@ FINAL_STATUSES = {ShipmentStatus.DELIVERED, ShipmentStatus.RETURNED_TO_SENDER}
 
 
 class ShipmentEvent(BaseModel):
-    """Koperta zdarzenia publikowana w Kafce (JSON)."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -65,7 +57,6 @@ class ShipmentEvent(BaseModel):
         return cls.model_validate_json(raw)
 
 
-# --- fabryki zdarzeń (żeby moduły nie budowały payloadów "ręcznie") ---
 
 def shipment_registered(number: str, sender: dict, recipient: dict, description: str | None) -> ShipmentEvent:
     return ShipmentEvent(
@@ -104,9 +95,6 @@ def shipment_delivered(number: str, courier_id: str) -> ShipmentEvent:
 
 
 def shipment_returned_to_sender(number: str, failed_attempts: int) -> ShipmentEvent:
-    # Identyfikator deterministyczny: jeśli zdarzenie, które wywołało zwrot,
-    # zostanie przetworzone ponownie (np. po awarii przed commitem), powstanie
-    # zdarzenie o TYM SAMYM event_id, a konsumenci je odrzucą jako duplikat.
     return ShipmentEvent(
         event_id=uuid5(NAMESPACE_URL, f"shipment/{number}/returned-to-sender"),
         event_type=EventType.SHIPMENT_RETURNED_TO_SENDER,

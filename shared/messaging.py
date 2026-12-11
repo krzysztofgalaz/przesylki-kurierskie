@@ -1,9 +1,3 @@
-"""Porty i adaptery komunikacji zdarzeniowej.
-
-* ``EventPublisher`` - port, przez który moduł publikuje zdarzenia.
-* ``KafkaEventPublisher`` / ``KafkaEventConsumer`` - adaptery Kafki (produkcja).
-* ``InMemoryEventBus`` - adapter w pamięci (testy automatyczne bez Dockera).
-"""
 from __future__ import annotations
 
 import logging
@@ -29,7 +23,7 @@ class EventPublisher(Protocol):
     def publish(self, event: ShipmentEvent) -> None: ...
 
 
-# ---------------------------------------------------------------- Kafka
+# -------------------- Kafka
 
 def _retry_until_kafka_ready(factory, what: str, attempts: int = 30):
     for i in range(1, attempts + 1):
@@ -42,7 +36,6 @@ def _retry_until_kafka_ready(factory, what: str, attempts: int = 30):
 
 
 def ensure_topic(bootstrap_servers: str, topic: str, partitions: int) -> None:
-    """Tworzy temat, jeśli jeszcze nie istnieje (kilka partycji = równoległość między przesyłkami)."""
     admin = _retry_until_kafka_ready(
         lambda: KafkaAdminClient(bootstrap_servers=bootstrap_servers, client_id="topic-init"),
         "admin",
@@ -57,7 +50,6 @@ def ensure_topic(bootstrap_servers: str, topic: str, partitions: int) -> None:
 
 
 class KafkaEventPublisher:
-    """Publikuje zdarzenia; KLUCZEM wiadomości jest numer przesyłki."""
 
     def __init__(self, bootstrap_servers: str, topic: str, producer: KafkaProducer | None = None):
         self._topic = topic
@@ -65,7 +57,7 @@ class KafkaEventPublisher:
             lambda: KafkaProducer(
                 bootstrap_servers=bootstrap_servers,
                 acks="all",
-                enable_idempotence=True,  # brak duplikatów przy ponowieniach po stronie producenta
+                enable_idempotence=True,
                 retries=5,
             ),
             "producer",
@@ -77,36 +69,37 @@ class KafkaEventPublisher:
             key=event.shipment_number.encode("utf-8"),
             value=event.to_bytes(),
         )
-        future.get(timeout=10)  # czekamy na potwierdzenie brokera - API odpowie dopiero po zapisie zdarzenia
+        future.get(timeout=10)
         log.info("Opublikowano %s %s (%s)", event.event_type, event.shipment_number, event.event_id)
 
     def close(self) -> None:
         self._producer.close()
 
 
-class KafkaEventConsumer(threading.Thread):
-    """Wątek czytający temat w ramach grupy konsumentów danego modułu.
-
-    Offset jest zatwierdzany ręcznie DOPIERO po przetworzeniu wiadomości
-    (semantyka at-least-once). Dlatego obsługa zdarzeń musi być idempotentna.
-    """
+class KafkaEventConsumer:
 
     def __init__(self, bootstrap_servers: str, topic: str, group_id: str, handler: EventHandler):
-        super().__init__(name=f"consumer-{group_id}", daemon=True)
-        self._bootstrap = bootstrap_servers
+        self._bootstrap_servers = bootstrap_servers
         self._topic = topic
         self._group_id = group_id
         self._handler = handler
-        self._stop = threading.Event()
+        self._stop_requested = threading.Event()
+        self._thread = threading.Thread(target=self._run, name=f"consumer-{group_id}", daemon=True)
+
+    def start(self) -> None:
+        self._thread.start()
 
     def stop(self) -> None:
-        self._stop.set()
+        self._stop_requested.set()
 
-    def run(self) -> None:
+    def join(self, timeout: float | None = None) -> None:
+        self._thread.join(timeout)
+
+    def _run(self) -> None:
         consumer = _retry_until_kafka_ready(
             lambda: KafkaConsumer(
                 self._topic,
-                bootstrap_servers=self._bootstrap,
+                bootstrap_servers=self._bootstrap_servers,
                 group_id=self._group_id,
                 enable_auto_commit=False,
                 auto_offset_reset="earliest",
@@ -115,7 +108,7 @@ class KafkaEventConsumer(threading.Thread):
         )
         log.info("Konsument %s nasłuchuje na %s", self._group_id, self._topic)
         try:
-            while not self._stop.is_set():
+            while not self._stop_requested.is_set():
                 batch = consumer.poll(timeout_ms=500)
                 for tp, messages in batch.items():
                     self._process_partition(consumer, tp, messages)
@@ -128,8 +121,6 @@ class KafkaEventConsumer(threading.Thread):
                 event = ShipmentEvent.from_bytes(msg.value)
                 self._handler(event)
             except Exception:
-                # Nie przesuwamy offsetu - wracamy do tej wiadomości i ponawiamy,
-                # żeby nie zgubić zdarzenia i nie złamać kolejności w partycji.
                 log.exception("Błąd obsługi wiadomości %s@%d - ponowię", tp, msg.offset)
                 consumer.seek(tp, msg.offset)
                 time.sleep(2)
@@ -137,15 +128,8 @@ class KafkaEventConsumer(threading.Thread):
             consumer.commit({tp: OffsetAndMetadata(msg.offset + 1, None, -1)})
 
 
-# ------------------------------------------------------------ W pamięci
 
 class InMemoryEventBus:
-    """Szyna zdarzeń w pamięci używana w testach.
-
-    Zdarzenia trafiają do kolejki FIFO i są rozsyłane po kolei, więc
-    zdarzenie opublikowane w trakcie obsługi innego (np. zwrot do nadawcy)
-    dotrze do subskrybentów dopiero po zakończeniu bieżącego - tak jak w Kafce.
-    """
 
     def __init__(self) -> None:
         self.published: list[ShipmentEvent] = []
@@ -161,7 +145,6 @@ class InMemoryEventBus:
         self.deliver(event)
 
     def deliver(self, event: ShipmentEvent) -> None:
-        """Dostarcza zdarzenie subskrybentom (można wywołać ponownie, żeby zasymulować duplikat)."""
         self._queue.append(event)
         if self._dispatching:
             return

@@ -1,4 +1,3 @@
-"""Konfiguracja czytana ze zmiennych środowiskowych (z wartościami domyślnymi pod docker-compose)."""
 import os
 
 KAFKA_BOOTSTRAP_SERVERS = os.getenv("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092")
@@ -12,7 +11,6 @@ _DB_PASSWORD = os.getenv("DB_PASSWORD", "kurier")
 
 
 def database_url(db_name: str) -> str:
-    """Adres bazy danych modułu. Każdy moduł ma własną bazę (sender_db, courier_db, recipient_db)."""
     env_name = f"{db_name.upper()}_URL"
     return os.getenv(
         env_name,

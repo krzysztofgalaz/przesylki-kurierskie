@@ -1,4 +1,3 @@
-"""Pomocnicze funkcje bazodanowe i mechanizm idempotentnego konsumenta."""
 from __future__ import annotations
 
 import logging
@@ -27,13 +26,6 @@ def handle_once(
     event: ShipmentEvent,
     apply: Callable[[Session, ShipmentEvent], None],
 ) -> bool:
-    """Wykonuje ``apply`` dokładnie raz dla danego ``event_id``.
-
-    Zmiana modelu odczytu i wpis do tabeli ``processed_events`` są zapisywane
-    w JEDNEJ transakcji - albo oba, albo żaden. Jeśli Kafka dostarczy to samo
-    zdarzenie ponownie, wpis już istnieje i zdarzenie jest pomijane.
-    Zwraca True, gdy zdarzenie zostało przetworzone, False dla duplikatu.
-    """
     event_id = str(event.event_id)
     with session_factory() as session:
         if session.get(processed_model, event_id) is not None:
@@ -44,7 +36,6 @@ def handle_once(
         try:
             session.commit()
         except IntegrityError:
-            # Ten sam event_id przetworzony równolegle - traktujemy jak duplikat.
             session.rollback()
             return False
     return True
